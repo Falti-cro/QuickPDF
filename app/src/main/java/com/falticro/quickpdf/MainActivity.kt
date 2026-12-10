@@ -211,20 +211,61 @@ private fun QuickPdfApp() {
         }catch(_:Exception){message="Unable to share the selected PDFs."}
     }
     fun performFileAction(action:String, items:List<PdfDocument>, dest:String?=null) {
-        var errors=0
+        val failed=mutableListOf<String>()
+        val failedPaths=mutableSetOf<String>()
+        var completed=0
         items.forEach { d ->
             val src=File(d.path)
             val ok=try {
-                when(action){
-                    "delete"->src.delete()
-                    "copy"->{val to=File(dest,src.name); if(to.exists())false else src.copyTo(to).exists()}
-                    "move"->{val to=File(dest,src.name); if(to.exists())false else (src.renameTo(to) || runCatching{src.copyTo(to);src.delete()}.getOrDefault(false))}
-                    else->false
+                when(action) {
+                    "delete" -> src.isFile && src.delete() && !src.exists()
+                    "rename" -> {
+                        val newName=renameText.trim()
+                        val safeName=if(newName.endsWith(".pdf",true)) newName else "$newName.pdf"
+                        val to=File(src.parentFile,safeName)
+                        if(!safeName.isNotBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
+                        else if(to.canonicalFile==src.canonicalFile) true
+                        else if(to.exists()) false
+                        else try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
+                    }
+                    "copy" -> {
+                        val dir=dest?.let(::File)
+                        val to=dir?.let{File(it,src.name)}
+                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                        else {
+                            src.copyTo(to,overwrite=false)
+                            to.isFile && to.length()==src.length()
+                        }
+                    }
+                    "move" -> {
+                        val dir=dest?.let(::File)
+                        val to=dir?.let{File(it,src.name)}
+                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                        else {
+                            val moved=try {
+                                java.nio.file.Files.move(src.toPath(),to.toPath())
+                                true
+                            } catch(_:Exception) {
+                                try {
+                                    src.copyTo(to,overwrite=false)
+                                    if(to.isFile && to.length()==src.length()) {
+                                        if(src.delete()) true else { to.delete(); false }
+                                    } else { to.delete(); false }
+                                } catch(_:Exception) { to.delete(); false }
+                            }
+                            moved && !src.exists() && to.isFile
+                        }
+                    }
+                    else -> false
                 }
-            }catch(_:Exception){false}
-            if(!ok)errors++
+            } catch(_:Exception) { false }
+            if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
         }
-        selected= emptySet();dialog=DialogMode.NONE;message=if(errors==0)"Done." else "$errors file action(s) could not be completed."
+        selected=if(action=="copy") selected else failedPaths
+        dialog=DialogMode.NONE
+        val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
+        message=if(failed.isEmpty()) "$completed PDF(s) $actionName successfully."
+            else "$completed PDF(s) $actionName. Failed: "+failed.joinToString(", ")
         refresh++
     }
 
@@ -282,18 +323,20 @@ private fun QuickPdfApp() {
         TextButton(onClick={descending=!descending}){Text(if(descending)"Descending ↓" else "Ascending ↑")}
     }},confirmButton={TextButton(onClick={sortMenu=false}){Text("Close")}})
     when(dialog){
-        DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(onClick={
-            val d=target; if(d!=null){val name=renameText.trim().let{if(it.endsWith(".pdf",true))it else "$it.pdf"};val dest=File(File(d.path).parentFile,name);if(name.isNotBlank()&&(!dest.exists()||dest.absolutePath==d.path)&&File(d.path).renameTo(dest)){dialog=DialogMode.NONE;refresh++}else message="Rename failed. Check the name and destination."}
-        }){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(enabled=renameText.isNotBlank(),onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DESTINATION->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{folders.forEach{f->TextButton(onClick={destination=f.path}){Text((if(destination==f.path)"✓ " else "")+f.name)}}}},confirmButton={TextButton(enabled=destination!=null,onClick={performFileAction(message,selectedDocs,destination)}){Text("Continue")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
-        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.2");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
+        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.3");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
     }
     if(message.isNotBlank() && dialog==DialogMode.NONE) {
-        LaunchedEffect(message){ kotlinx.coroutines.delay(2200); message="" }
-        SnackbarHost(hostState=remember{SnackbarHostState()}) { Snackbar { Text(message) } }
+        AlertDialog(
+            onDismissRequest={message=""},
+            title={Text("Operation result")},
+            text={Text(message)},
+            confirmButton={TextButton(onClick={message=""}){Text("OK")}}
+        )
     }
 }
 

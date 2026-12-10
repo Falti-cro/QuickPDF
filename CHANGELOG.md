@@ -1,5 +1,10 @@
 # QuickPDF changelog
 
+## 0.5.3 — 2026-12-10
+- Implemented verified file operations for PDF move, copy, rename and delete, with collision checks and rollback on incomplete cross-folder moves.
+- Added an explicit result dialog showing how many files succeeded and which failed; failed files remain selected for retry.
+- Refreshes the indexed folder contents after file operations.
+
 ## 0.5.2 — 2026-12-10
 - Restored APK delivery as a `QuickPDF-debug` artifact on the GitHub Actions run (14-day retention).
 - Added view-aware Back navigation: close overlays and dialogs first, deselect PDFs in selection mode, return from a folder to the folder overview, and exit only from the main folder overview.
