@@ -21,6 +21,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.launch
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -35,6 +38,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -80,14 +84,14 @@ class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db"
     fun sync(documents: List<PdfDocument>) {
         val db=writableDatabase; db.beginTransaction()
         try {
-            val existing=hashMapOf<String,Pair<Long,Long>>()
-            db.query("documents",arrayOf("uri","modified","size"),null,null,null,null,null).use { c ->
-                while(c.moveToNext()) existing[c.getString(0)]=c.getLong(1) to c.getLong(2)
+            val existing=hashMapOf<String,Triple<Long,Long,String>>()
+            db.query("documents",arrayOf("uri","modified","size","name"),null,null,null,null,null).use { c ->
+                while(c.moveToNext()) existing[c.getString(0)]=Triple(c.getLong(1),c.getLong(2),c.getString(3))
             }
             val paths=documents.mapTo(hashSetOf()){it.path}
             existing.keys.filter{it !in paths}.forEach{db.delete("documents","uri=?",arrayOf(it))}
             documents.forEach { d ->
-                if(existing[d.path] != (d.modified to d.size)) {
+                if(existing[d.path] != Triple(d.modified,d.size,d.name)) {
                     val v=ContentValues().apply { put("uri",d.path);put("name",d.name);put("modified",d.modified);put("size",d.size);put("folder",File(d.path).parent ?: "") }
                     db.insertWithOnConflict("documents",null,v,SQLiteDatabase.CONFLICT_REPLACE)
                 }
@@ -125,7 +129,11 @@ private fun QuickPdfApp() {
     var showHidden by remember { mutableStateOf(false) }
     var folderSort by remember { mutableStateOf(SortMode.NAME) }
     var pdfSort by remember { mutableStateOf(SortMode.NAME) }
-    var descending by remember { mutableStateOf(false) }
+    var folderDescending by remember { mutableStateOf(false) }
+    var pdfDescending by remember { mutableStateOf(false) }
+    var directories by remember { mutableStateOf(emptyList<String>()) }
+    var operationRunning by remember { mutableStateOf(false) }
+    val scope= rememberCoroutineScope()
     var dialog by remember { mutableStateOf(DialogMode.NONE) }
     var target by remember { mutableStateOf<PdfDocument?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -133,7 +141,7 @@ private fun QuickPdfApp() {
     var message by remember { mutableStateOf("") }
     var viewerStartIndex by remember { mutableIntStateOf(-1) }
 
-    BackHandler(enabled=dialog!=DialogMode.NONE || sortMenu || menu || selected.isNotEmpty() || selectedFolder!=null) {
+    BackHandler(enabled=!operationRunning && (dialog!=DialogMode.NONE || sortMenu || menu || selected.isNotEmpty() || selectedFolder!=null)) {
         when {
             dialog!=DialogMode.NONE -> dialog=DialogMode.NONE
             sortMenu -> sortMenu=false
@@ -145,31 +153,47 @@ private fun QuickPdfApp() {
 
     suspend fun scan() {
         scanning=true
-        val found=withContext(Dispatchers.IO) {
-            val roots=linkedSetOf<File>(); roots += Environment.getExternalStorageDirectory()
-            context.getExternalFilesDirs(null).filterNotNull().forEach { f ->
-                var root=f; repeat(4){root=root.parentFile ?: root}; if(root.exists() && root.isDirectory) roots+=root
-            }
-            val out=mutableListOf<PdfDocument>(); val visited=hashSetOf<String>()
-            fun validPdf(f:File):Boolean {
-                if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
-                return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){false}
-            }
-            fun walk(dir:File) {
-                val canonical=try{dir.canonicalPath}catch(_:Exception){return}; if(!visited.add(canonical))return
-                val children=try{dir.listFiles()}catch(_:Exception){null} ?: return
-                children.forEach { f ->
-                    if(f.isDirectory) {
-                        if(dir.name.equals("Android",true) && (f.name.equals("data",true)||f.name.equals("obb",true))) return@forEach
-                        walk(f)
-                    } else if(validPdf(f)) out+=PdfDocument(f.absolutePath,f.name,f.lastModified(),f.length())
+        try {
+            val found=withContext(Dispatchers.IO) {
+                val roots=linkedSetOf<File>(); roots += Environment.getExternalStorageDirectory()
+                context.getExternalFilesDirs(null).filterNotNull().forEach { f ->
+                    var root=f; repeat(4){root=root.parentFile ?: root}; if(root.exists() && root.isDirectory) roots+=root
                 }
+                val out=mutableListOf<PdfDocument>()
+                val dirs=linkedSetOf<String>()
+                val visited=hashSetOf<String>()
+                var complete=true
+                fun validPdf(f:File):Boolean {
+                    if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
+                    return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){complete=false;false}
+                }
+                fun walk(dir:File) {
+                    val canonical=try{dir.canonicalPath}catch(_:Exception){complete=false;return}
+                    if(!visited.add(canonical))return
+                    dirs+=canonical
+                    val children=try{dir.listFiles()}catch(_:Exception){null}
+                    if(children==null){complete=false;return}
+                    children.forEach { f ->
+                        if(f.isDirectory) {
+                            if(dir.name.equals("Android",true) && (f.name.equals("data",true)||f.name.equals("obb",true))) return@forEach
+                            walk(f)
+                        } else if(validPdf(f)) out+=PdfDocument(f.absolutePath,f.name,f.lastModified(),f.length())
+                    }
+                }
+                roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
+                val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
+                val visible=if(complete){index.sync(sorted);ThumbnailStore.prune(context,sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
+                Triple(visible,dirs.sorted(),complete)
             }
-            roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
-            val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
-            index.sync(sorted); sorted
+            docs=found.first
+            directories=found.second
+            status=if(found.first.isEmpty()) "No PDF files found." else "${found.first.size} PDFs"
+            if(!found.third) status += " • Some locations could not be scanned"
+        } catch(e:Exception) {
+            status="Scan failed: ${e.message ?: "storage error"}"
+        } finally {
+            scanning=false
         }
-        docs=found; status=if(found.isEmpty()) "No PDF files found." else "${found.size} PDFs"; scanning=false
     }
 
     val settingsLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){refresh++}
@@ -177,11 +201,26 @@ private fun QuickPdfApp() {
     LaunchedEffect(refresh) {
         access=hasStorageAccess(context)
         if(access) { docs=withContext(Dispatchers.IO){index.all()}; status=if(docs.isEmpty())"Looking for PDF files…" else "${docs.size} PDFs"; scan() }
-        else { docs= emptyList(); status="Allow storage access so QuickPDF can find your PDFs automatically." }
+        else { docs= emptyList(); directories=emptyList(); status="Allow storage access so QuickPDF can find your PDFs automatically." }
+    }
+    val activity=context as? ComponentActivity
+    DisposableEffect(activity) {
+        var firstResume=activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)!=true
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_RESUME) {
+                if(firstResume) firstResume=false else refresh++
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    LaunchedEffect(docs) { selected=selected.intersect(docs.map{it.path}.toSet()) }
+    LaunchedEffect(docs,selectedFolder) {
+        if(selectedFolder!=null && docs.none{File(it.path).parent==selectedFolder}) selectedFolder=null
     }
 
-    val folders=remember(docs,showHidden,folderSort,descending) {
-        val list=docs.filter { showHidden || !File(it.path).parentFile?.name.orEmpty().startsWith(".") }
+    val folders=remember(docs,showHidden,folderSort,folderDescending) {
+        val list=docs.filter { showHidden || it.path.split(File.separatorChar).none { segment -> segment.startsWith(".") } }
             .groupBy{File(it.path).parent ?: ""}
             .map{(p,files)->PdfFolder(p,File(p).name.ifBlank{"Internal storage"},files)}
         val sorted=when(folderSort){
@@ -189,17 +228,17 @@ private fun QuickPdfApp() {
             SortMode.RECENT->list.sortedBy{it.documents.maxOfOrNull{d->d.modified} ?: 0L}
             else->list.sortedWith(compareBy<PdfFolder> { it.name.lowercase() }.thenBy { it.path })
         }
-        if(descending)sorted.reversed() else sorted
+        if(folderDescending)sorted.reversed() else sorted
     }
     val folder=folders.firstOrNull{it.path==selectedFolder}
-    val visibleDocs=remember(folder,pdfSort,descending) {
+    val visibleDocs=remember(folder,pdfSort,pdfDescending) {
         val list=folder?.documents.orEmpty()
         val sorted=when(pdfSort){
             SortMode.DATE->list.sortedBy{it.modified}
             SortMode.SIZE->list.sortedBy{it.size}
             else->list.sortedWith(compareBy<PdfDocument> { it.name.lowercase() })
         }
-        if(descending)sorted.reversed() else sorted
+        if(pdfDescending)sorted.reversed() else sorted
     }
     val selectedDocs=docs.filter{it.path in selected}
     fun startRename(d:PdfDocument){target=d;renameText=d.name;dialog=DialogMode.RENAME}
@@ -211,62 +250,78 @@ private fun QuickPdfApp() {
         }catch(_:Exception){message="Unable to share the selected PDFs."}
     }
     fun performFileAction(action:String, items:List<PdfDocument>, dest:String?=null) {
-        val failed=mutableListOf<String>()
-        val failedPaths=mutableSetOf<String>()
-        var completed=0
-        items.forEach { d ->
-            val src=File(d.path)
-            val ok=try {
-                when(action) {
-                    "delete" -> src.isFile && src.delete() && !src.exists()
-                    "rename" -> {
-                        val newName=renameText.trim()
-                        val safeName=if(newName.endsWith(".pdf",true)) newName else "$newName.pdf"
-                        val to=File(src.parentFile,safeName)
-                        if(!safeName.isNotBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
-                        else if(to.canonicalFile==src.canonicalFile) true
-                        else if(to.exists()) false
-                        else try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
-                    }
-                    "copy" -> {
-                        val dir=dest?.let(::File)
-                        val to=dir?.let{File(it,src.name)}
-                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
-                        else {
-                            src.copyTo(to,overwrite=false)
-                            to.isFile && to.length()==src.length()
-                        }
-                    }
-                    "move" -> {
-                        val dir=dest?.let(::File)
-                        val to=dir?.let{File(it,src.name)}
-                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
-                        else {
-                            val moved=try {
-                                java.nio.file.Files.move(src.toPath(),to.toPath())
-                                true
-                            } catch(_:Exception) {
-                                try {
-                                    src.copyTo(to,overwrite=false)
-                                    if(to.isFile && to.length()==src.length()) {
-                                        if(src.delete()) true else { to.delete(); false }
-                                    } else { to.delete(); false }
-                                } catch(_:Exception) { to.delete(); false }
+        if(operationRunning || items.isEmpty()) return
+        operationRunning=true
+        val renameValue=renameText.trim()
+        scope.launch {
+            val outcome=withContext(Dispatchers.IO) {
+                val failed=mutableListOf<String>()
+                val failedPaths=mutableSetOf<String>()
+                var completed=0
+                items.forEach { d ->
+                    val src=File(d.path)
+                    val ok=try {
+                        when(action) {
+                            "delete" -> src.isFile && src.delete() && !src.exists()
+                            "rename" -> {
+                                val safeName=if(renameValue.endsWith(".pdf",true)) renameValue else "$renameValue.pdf"
+                                val to=File(src.parentFile,safeName)
+                                if(safeName.isBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
+                                else if(to.canonicalFile==src.canonicalFile) false
+                                else if(to.exists()) false
+                                else { java.nio.file.Files.move(src.toPath(),to.toPath()); to.isFile && !src.exists() }
                             }
-                            moved && !src.exists() && to.isFile
+                            "copy" -> {
+                                val dir=dest?.let(::File)
+                                val to=dir?.let{File(it,src.name)}
+                                if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                                else {
+                                    val temp=File(dir,".${src.name}.${System.nanoTime()}.quickpdf-tmp")
+                                    try {
+                                        src.copyTo(temp,overwrite=false)
+                                        val valid=temp.isFile && temp.length()==src.length()
+                                        val committed=valid && temp.renameTo(to)
+                                        if(!committed) temp.delete()
+                                        committed && to.isFile && to.length()==src.length()
+                                    } catch(_:Exception) { temp.delete(); false }
+                                }
+                            }
+                            "move" -> {
+                                val dir=dest?.let(::File)
+                                val to=dir?.let{File(it,src.name)}
+                                if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                                else {
+                                    val direct=try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
+                                    if(direct) !src.exists() && to.isFile
+                                    else {
+                                        val temp=File(dir,".${src.name}.${System.nanoTime()}.quickpdf-tmp")
+                                        try {
+                                            src.copyTo(temp,overwrite=false)
+                                            val valid=temp.isFile && temp.length()==src.length()
+                                            val committed=valid && temp.renameTo(to)
+                                            if(!committed) temp.delete()
+                                            if(committed && to.isFile && to.length()==src.length()) {
+                                                if(src.delete()) true else { to.delete(); false }
+                                            } else { to.delete(); false }
+                                        } catch(_:Exception) { temp.delete(); to.delete(); false }
+                                    }
+                                }
+                            }
+                            else -> false
                         }
-                    }
-                    else -> false
+                    } catch(_:Exception) { false }
+                    if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
                 }
-            } catch(_:Exception) { false }
-            if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
+                Triple(completed,failed,failedPaths)
+            }
+            selected=if(action=="copy") selected else outcome.third
+            dialog=DialogMode.NONE
+            val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
+            message=if(outcome.second.isEmpty()) "${outcome.first} PDF(s) $actionName successfully."
+                else "${outcome.first} PDF(s) $actionName. Failed: "+outcome.second.joinToString(", ")
+            operationRunning=false
+            refresh++
         }
-        selected=if(action=="copy") selected else failedPaths
-        dialog=DialogMode.NONE
-        val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
-        message=if(failed.isEmpty()) "$completed PDF(s) $actionName successfully."
-            else "$completed PDF(s) $actionName. Failed: "+failed.joinToString(", ")
-        refresh++
     }
 
     Scaffold(topBar={
@@ -281,6 +336,7 @@ private fun QuickPdfApp() {
                         DropdownMenuItem(text={Text("Move to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="move"})
                         DropdownMenuItem(text={Text("Copy to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="copy"})
                         DropdownMenuItem(text={Text("Rename")},onClick={menu=false;if(selectedDocs.size==1)startRename(selectedDocs.first()) else message="Rename one PDF at a time."})
+                        DropdownMenuItem(text={Text("Details")},onClick={menu=false;if(selectedDocs.size==1){target=selectedDocs.first();dialog=DialogMode.DETAILS}else message="Select one PDF to view details."})
                         DropdownMenuItem(text={Text("Delete")},onClick={menu=false;dialog=DialogMode.DELETE})
                     }}
                 } else {
@@ -320,14 +376,15 @@ private fun QuickPdfApp() {
     if(sortMenu) AlertDialog(onDismissRequest={sortMenu=false},title={Text("Sort by")},text={Column{
         val options=if(folder==null)listOf("Name" to SortMode.NAME,"PDF count" to SortMode.COUNT,"Most recently modified" to SortMode.RECENT) else listOf("Name" to SortMode.NAME,"Date modified" to SortMode.DATE,"File size" to SortMode.SIZE)
         options.forEach{(label,mode)->TextButton(onClick={if(folder==null)folderSort=mode else pdfSort=mode;sortMenu=false}){Text(label)}}
-        TextButton(onClick={descending=!descending}){Text(if(descending)"Descending ↓" else "Ascending ↑")}
+        val isDescending=if(folder==null)folderDescending else pdfDescending
+        TextButton(onClick={if(folder==null)folderDescending=!folderDescending else pdfDescending=!pdfDescending}){Text(if(isDescending)"Descending ↓" else "Ascending ↑")}
     }},confirmButton={TextButton(onClick={sortMenu=false}){Text("Close")}})
     when(dialog){
-        DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(enabled=renameText.isNotBlank(),onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DESTINATION->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{folders.forEach{f->TextButton(onClick={destination=f.path}){Text((if(destination==f.path)"✓ " else "")+f.name)}}}},confirmButton={TextButton(enabled=destination!=null,onClick={performFileAction(message,selectedDocs,destination)}){Text("Continue")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.RENAME->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true,enabled=!operationRunning)},confirmButton={TextButton(enabled=renameText.isNotBlank()&&!operationRunning,onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text(if(operationRunning)"Working…" else "Rename")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DELETE->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(enabled=!operationRunning,onClick={performFileAction("delete",selectedDocs)}){Text(if(operationRunning)"Working…" else "Delete")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={LazyColumn(modifier=Modifier.heightIn(max=420.dp)){items(directories){path->TextButton(onClick={destination=path},enabled=!operationRunning){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
-        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.3");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
+        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.6.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
     }
     if(message.isNotBlank() && dialog==DialogMode.NONE) {
@@ -410,7 +467,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
                             verticalArrangement=Arrangement.spacedBy(10.dp)
                         ) {
                             items(pageCount,key={ "${document.path}:$it" }) { page ->
-                                PdfPageView(document.path,page,onLongPress={showDetails=true})
+                                PdfPageView(document.path,page,onLongPress={showDetails=true},onDoubleTap={zoom=if(zoom>1.01f)1f else 2f;pan=Offset.Zero})
                             }
                         }
                     } else {
@@ -427,7 +484,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
                     }
                 }
                 Row(Modifier.fillMaxWidth().height(42.dp).background(MaterialTheme.colorScheme.surfaceVariant),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                    Text("Pinch to zoom • Double-tap not required • Swipe left/right for next PDF",style=MaterialTheme.typography.labelSmall)
+                    Text("Pinch or double-tap to zoom • Swipe left/right for next PDF",style=MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -454,7 +511,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
 }
 
 @Composable
-private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit) {
+private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit,onDoubleTap:()->Unit) {
     var bitmap by remember(path,pageIndex) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(path,pageIndex) { mutableStateOf(false) }
     LaunchedEffect(path,pageIndex) {
@@ -462,7 +519,7 @@ private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit) {
         bitmap=result
         failed=result==null
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White).pointerInput(path,pageIndex) { detectTapGestures(onLongPress={onLongPress()}) },contentAlignment=Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White).pointerInput(path,pageIndex) { detectTapGestures(onLongPress={onLongPress()},onDoubleTap={onDoubleTap()}) },contentAlignment=Alignment.Center) {
         when {
             bitmap!=null -> Image(bitmap!!.asImageBitmap(),contentDescription="PDF page ${pageIndex+1}",modifier=Modifier.fillMaxWidth().aspectRatio(bitmap!!.width.toFloat()/bitmap!!.height.toFloat()),contentScale=ContentScale.Fit)
             failed -> Text("This page could not be rendered.",modifier=Modifier.padding(24.dp),color=ComposeColor.DarkGray)
@@ -541,10 +598,17 @@ private fun PdfThumbnail(document:PdfDocument?,modifier:Modifier=Modifier) {
 
 private object ThumbnailStore {
     private const val W=360; private const val H=480
+    fun prune(context:Context,documents:List<PdfDocument>) {
+        val dir=File(context.filesDir,"pdf-thumbnails")
+        if(!dir.isDirectory) return
+        val keep=documents.mapTo(hashSetOf()){key(it)+".jpg"}
+        dir.listFiles()?.forEach { if(it.isFile && it.name !in keep) it.delete() }
+    }
+    private fun key(d:PdfDocument):String =
+        MessageDigest.getInstance("SHA-256").digest("${d.path}|${d.modified}|${d.size}".toByteArray()).joinToString(""){"%02x".format(it)}
     fun loadOrCreate(context:Context,d:PdfDocument):Bitmap? {
         val dir=File(context.filesDir,"pdf-thumbnails").apply{mkdirs()}
-        val key=MessageDigest.getInstance("SHA-256").digest("${d.path}|${d.modified}|${d.size}".toByteArray()).joinToString(""){"%02x".format(it)}
-        val file=File(dir,"$key.jpg")
+        val file=File(dir,"${key(d)}.jpg")
         if(file.exists()) android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.let{return it}
         return try {
             ParcelFileDescriptor.open(File(d.path),ParcelFileDescriptor.MODE_READ_ONLY).use{fd->PdfRenderer(fd).use{renderer->

@@ -1,5 +1,13 @@
 # QuickPDF changelog
 
+## 0.6.0 — 2026-12-10
+- Added persistent APK signing so updates can install over an existing QuickPDF installation without uninstalling (requires the four GitHub Actions repository secrets documented during setup).
+- Reconciles the PDF index and folder navigation after file operations; Move, Copy, Rename and Delete run off the UI thread and report partial failures.
+- Includes empty folders in Move to / Copy to destinations.
+- Refreshes the library when QuickPDF returns to the foreground; avoids deleting index entries after incomplete scans.
+- Separates folder and PDF sort directions, improves hidden-folder filtering, exposes PDF Details in selection mode, and adds double-tap zoom.
+- Prunes obsolete thumbnail cache entries after a complete scan.
+
 ## 0.5.3 — 2026-12-10
 - Implemented verified file operations for PDF move, copy, rename and delete, with collision checks and rollback on incomplete cross-folder moves.
 - Added an explicit result dialog showing how many files succeeded and which failed; failed files remain selected for retry.

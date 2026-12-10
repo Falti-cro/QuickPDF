@@ -1,0 +1,7 @@
+.gradle/
+local.properties
+**/build/
+app/quickpdf-release.p12
+*.jks
+*.keystore
+*.p12
