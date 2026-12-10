@@ -211,7 +211,7 @@ private fun QuickPdfApp() {
             actions={
                 if(selected.isNotEmpty()) {
                     TextButton(onClick={selected=visibleDocs.map{it.path}.toSet()}){Text("Select all")}
-                    TextButton(onClick={share(selectedDocs)){Text("Share")}
+                    TextButton(onClick={share(selectedDocs)}){Text("Share")}
                     Box { TextButton(onClick={menu=true}){Text("⋮")}; DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                         DropdownMenuItem(text={Text("Move to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="move"})
                         DropdownMenuItem(text={Text("Copy to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="copy"})
@@ -241,11 +241,11 @@ private fun QuickPdfApp() {
                 else permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
             }){Text("Grant storage access")}}}
             else if(folder!=null) LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                items(visibleDocs,key{it.path}){d->PdfTile(d,d.path in selected,{if(selected.isNotEmpty())selected=if(d.path in selected)selected-d.path else selected+d.path else openPdf(context,d)},{if(d.path in selected)selected=selected-d.path else selected=selected+d.path})}
+                items(visibleDocs,key={it.path}){d->PdfTile(d,d.path in selected,{if(selected.isNotEmpty())selected=if(d.path in selected)selected-d.path else selected+d.path else openPdf(context,d)},{if(d.path in selected)selected=selected-d.path else selected=selected+d.path})}
             }
             else if(folders.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(scanning)"Scanning PDFs…" else status)}
             else LazyVerticalGrid(columns=GridCells.Fixed(2),modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                items(folders,key{it.path}){f->FolderTile(f){selectedFolder=f.path}}
+                items(folders,key={it.path}){f->FolderTile(f){selectedFolder=f.path}}
             }
         }
     }
