@@ -1,7 +1,6 @@
 package com.falticro.quickpdf
 
 import android.Manifest
-import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -23,17 +22,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -47,52 +47,71 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
 
 data class PdfDocument(
     val path: String,
     val name: String,
     val modified: Long,
-    val size: Long,
-    val folder: String
+    val size: Long
 )
 
-class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db", null, 1) {
+data class PdfFolder(
+    val path: String,
+    val name: String,
+    val documents: List<PdfDocument>
+)
+
+class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE documents (uri TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, folder TEXT NOT NULL)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    fun replaceAll(documents: List<PdfDocument>) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("documents", null, null)
-            documents.forEach { doc ->
-                val values = ContentValues().apply {
-                    put("uri", doc.path); put("name", doc.name); put("modified", doc.modified)
-                    put("size", doc.size); put("folder", doc.folder)
-                }
-                db.insertWithOnConflict("documents", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("DROP TABLE IF EXISTS documents")
+            onCreate(db)
+        }
     }
 
     fun all(): List<PdfDocument> {
         val result = mutableListOf<PdfDocument>()
-        readableDatabase.query("documents", null, null, null, null, null, "modified DESC").use { c ->
+        readableDatabase.query("documents", arrayOf("uri", "name", "modified", "size"), null, null, null, null, "name COLLATE NOCASE ASC").use { c ->
             while (c.moveToNext()) result += PdfDocument(
-                c.getString(c.getColumnIndexOrThrow("uri")),
-                c.getString(c.getColumnIndexOrThrow("name")),
-                c.getLong(c.getColumnIndexOrThrow("modified")),
-                c.getLong(c.getColumnIndexOrThrow("size")),
-                c.getString(c.getColumnIndexOrThrow("folder"))
+                c.getString(0), c.getString(1), c.getLong(2), c.getLong(3)
             )
         }
         return result
+    }
+
+    // Keep unchanged rows. Replace only new or modified PDFs and remove paths no longer found.
+    fun sync(documents: List<PdfDocument>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val existing = hashMapOf<String, Pair<Long, Long>>()
+            db.query("documents", arrayOf("uri", "modified", "size"), null, null, null, null, null).use { c ->
+                while (c.moveToNext()) existing[c.getString(0)] = c.getLong(1) to c.getLong(2)
+            }
+            val currentPaths = documents.mapTo(hashSetOf()) { it.path }
+            existing.keys.filter { it !in currentPaths }.forEach { path ->
+                db.delete("documents", "uri=?", arrayOf(path))
+            }
+            documents.forEach { doc ->
+                if (existing[doc.path] != (doc.modified to doc.size)) {
+                    val values = ContentValues().apply {
+                        put("uri", doc.path)
+                        put("name", doc.name)
+                        put("modified", doc.modified)
+                        put("size", doc.size)
+                        put("folder", File(doc.path).parent ?: "")
+                    }
+                    db.insertWithOnConflict("documents", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 }
 
@@ -117,15 +136,14 @@ private fun QuickPdfApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val index = remember { PdfIndex(context.applicationContext) }
     var documents by remember { mutableStateOf(emptyList<PdfDocument>()) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var hasAccess by remember { mutableStateOf(hasStorageAccess(context)) }
-    var status by remember { mutableStateOf("Scanning for PDF files…") }
+    var status by remember { mutableStateOf("Looking for PDF files…") }
     var refresh by remember { mutableIntStateOf(0) }
 
-    suspend fun scanAllPdfs() {
+    suspend fun scanForChanges() {
         scanning = true
-        status = "Scanning for PDF files…"
         val found = withContext(Dispatchers.IO) {
             val roots = linkedSetOf<File>()
             roots += Environment.getExternalStorageDirectory()
@@ -164,16 +182,15 @@ private fun QuickPdfApp() {
                             child.absolutePath,
                             child.name,
                             child.lastModified(),
-                            child.length(),
-                            child.parentFile?.name ?: "Storage"
+                            child.length()
                         )
                     }
                 }
             }
 
             roots.filter { it.exists() && it.isDirectory }.forEach { walk(it) }
-            val sorted = output.distinctBy { it.path }.sortedByDescending { it.modified }
-            index.replaceAll(sorted)
+            val sorted = output.distinctBy { it.path }.sortedBy { it.name.lowercase() }
+            index.sync(sorted)
             sorted
         }
         documents = found
@@ -188,28 +205,48 @@ private fun QuickPdfApp() {
         ActivityResultContracts.RequestPermission()
     ) { refresh++ }
 
+    // Show the saved gallery immediately; the filesystem check runs afterwards in the background.
     LaunchedEffect(refresh) {
         hasAccess = hasStorageAccess(context)
-        if (hasAccess) scanAllPdfs()
-        else {
+        if (hasAccess) {
+            documents = withContext(Dispatchers.IO) { index.all() }
+            status = if (documents.isEmpty()) "Looking for PDF files…" else "${documents.size} PDFs"
+            scanForChanges()
+        } else {
             documents = emptyList()
             status = "Allow storage access once so QuickPDF can find your PDFs automatically."
         }
     }
 
-    val groups = remember(documents, selectedTab) {
-        if (selectedTab == 0) documents.groupBy { it.folder.ifBlank { "Storage" } }.toSortedMap()
-        else documents.groupBy {
-            DateFormat.getDateInstance(DateFormat.LONG, Locale.getDefault()).format(Date(it.modified))
-        }.toList().sortedByDescending { it.second.maxOfOrNull { doc -> doc.modified } ?: 0L }.toMap()
+    val folders = remember(documents) {
+        documents.groupBy { File(it.path).parent ?: "" }
+            .map { (path, docs) ->
+                val folderFile = File(path)
+                PdfFolder(path, folderFile.name.ifBlank { "Internal storage" }, docs.sortedBy { it.name.lowercase() })
+            }
+            .sortedBy { it.name.lowercase() + it.path.lowercase() }
     }
+    val currentFolder = folders.firstOrNull { it.path == selectedFolder }
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Column {
-                Text("QuickPDF", fontWeight = FontWeight.Bold)
-                Text("PDF gallery.", style = MaterialTheme.typography.labelSmall)
-            } },
+            title = {
+                Column {
+                    Text(currentFolder?.name ?: "QuickPDF", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (currentFolder != null) "${currentFolder.documents.size} PDFs"
+                        else if (scanning) "Checking for changes…" else status,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            },
+            navigationIcon = {
+                if (currentFolder != null) {
+                    IconButton(onClick = { selectedFolder = null }) {
+                        Text("‹", style = MaterialTheme.typography.headlineLarge)
+                    }
+                }
+            },
             actions = {
                 IconButton(onClick = { refresh++ }, enabled = hasAccess && !scanning) {
                     Text("↻", style = MaterialTheme.typography.headlineSmall)
@@ -218,10 +255,6 @@ private fun QuickPdfApp() {
         )
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Folders") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Timeline") })
-            }
             if (!hasAccess) {
                 Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -245,41 +278,32 @@ private fun QuickPdfApp() {
                         }) { Text("Grant storage access") }
                     }
                 }
-            } else if (documents.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(if (scanning) "Scanning PDFs…" else status,
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-            } else {
+            } else if (currentFolder != null) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 112.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    contentPadding = PaddingValues(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    groups.forEach { (heading, docs) ->
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text(heading, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp))
-                        }
-                        items(docs, key = { it.path }) { doc ->
-                            PdfTile(doc) {
-                                try {
-                                    val file = File(doc.path)
-                                    val contentUri = FileProvider.getUriForFile(
-                                        context, "${context.packageName}.fileprovider", file
-                                    )
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(contentUri, "application/pdf")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {
-                                    status = "Couldn't open this PDF. Check that a PDF viewer is installed."
-                                }
-                            }
-                        }
+                    items(currentFolder.documents, key = { it.path }) { doc ->
+                        PdfTile(doc) { openPdf(context, doc) }
+                    }
+                }
+            } else if (folders.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (scanning) "Scanning PDFs…" else status)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(folders, key = { it.path }) { folder ->
+                        FolderTile(folder) { selectedFolder = folder.path }
                     }
                 }
             }
@@ -287,35 +311,80 @@ private fun QuickPdfApp() {
     }
 }
 
+private fun openPdf(context: Context, document: PdfDocument) {
+    try {
+        val file = File(document.path)
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "Couldn't open this PDF. Check that a PDF viewer is installed.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+private fun FolderTile(folder: PdfFolder, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(0.92f).clip(RoundedCornerShape(2.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)
+    ) {
+        PdfThumbnail(document = folder.documents.firstOrNull(), modifier = Modifier.fillMaxSize())
+        Column(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                .padding(horizontal = 7.dp, vertical = 5.dp)
+        ) {
+            Text(folder.name, color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${folder.documents.size} PDFs", color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium)
+            val parentName = File(folder.path).parentFile?.name
+            if (foldersHaveDuplicateName(folder.name, parentName)) {
+                Text(folder.path, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+private fun foldersHaveDuplicateName(name: String, parentName: String?): Boolean = false
+
 @Composable
 private fun PdfTile(document: PdfDocument, onClick: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var bitmap by remember(document.path, document.modified, document.size) { mutableStateOf<Bitmap?>(null) }
-    var thumbnailFailed by remember(document.path, document.modified, document.size) { mutableStateOf(false) }
-    LaunchedEffect(document.path, document.modified, document.size) {
-        val result = withContext(Dispatchers.IO) { ThumbnailStore.loadOrCreate(context, document) }
-        bitmap = result
-        thumbnailFailed = result == null
-    }
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f),
             color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = MaterialTheme.shapes.small, shadowElevation = 1.dp) {
-            when {
-                bitmap != null -> Image(bitmap!!.asImageBitmap(), contentDescription = document.name,
-                    contentScale = ContentScale.Fit)
-                thumbnailFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Preview unavailable", color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelSmall)
-                }
-                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
+            shape = MaterialTheme.shapes.extraSmall, shadowElevation = 1.dp) {
+            PdfThumbnail(document, Modifier.fillMaxSize())
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(document.name, style = MaterialTheme.typography.labelMedium, maxLines = 2,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun PdfThumbnail(document: PdfDocument?, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var bitmap by remember(document?.path, document?.modified, document?.size) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(document?.path, document?.modified, document?.size) { mutableStateOf(false) }
+    LaunchedEffect(document?.path, document?.modified, document?.size) {
+        if (document == null) return@LaunchedEffect
+        val result = withContext(Dispatchers.IO) { ThumbnailStore.loadOrCreate(context, document) }
+        bitmap = result
+        failed = result == null
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        when {
+            bitmap != null -> Image(bitmap!!.asImageBitmap(), contentDescription = document?.name,
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            failed -> Text("Preview unavailable", color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelSmall)
+            document != null -> CircularProgressIndicator()
+        }
     }
 }
 
@@ -332,8 +401,7 @@ private object ThumbnailStore {
         if (cacheFile.exists()) android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { return it }
 
         return try {
-            val pdfFile = File(document.path)
-            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            ParcelFileDescriptor.open(File(document.path), ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
                     if (renderer.pageCount == 0) return null
                     renderer.openPage(0).use { page ->
@@ -345,9 +413,7 @@ private object ThumbnailStore {
                             postTranslate((WIDTH - page.width * scale) / 2f, (HEIGHT - page.height * scale) / 2f)
                         }
                         page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        FileOutputStream(cacheFile).use { out ->
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                        }
+                        FileOutputStream(cacheFile).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out) }
                         bitmap
                     }
                 }
