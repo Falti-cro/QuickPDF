@@ -83,14 +83,14 @@ class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db"
     fun sync(documents: List<PdfDocument>) {
         val db=writableDatabase; db.beginTransaction()
         try {
-            val existing=hashMapOf<String,Pair<Long,Long>>()
-            db.query("documents",arrayOf("uri","modified","size"),null,null,null,null,null).use { c ->
-                while(c.moveToNext()) existing[c.getString(0)]=c.getLong(1) to c.getLong(2)
+            val existing=hashMapOf<String,Triple<Long,Long,String>>()
+            db.query("documents",arrayOf("uri","modified","size","name"),null,null,null,null,null).use { c ->
+                while(c.moveToNext()) existing[c.getString(0)]=Triple(c.getLong(1),c.getLong(2),c.getString(3))
             }
             val paths=documents.mapTo(hashSetOf()){it.path}
             existing.keys.filter{it !in paths}.forEach{db.delete("documents","uri=?",arrayOf(it))}
             documents.forEach { d ->
-                if(existing[d.path] != (d.modified to d.size)) {
+                if(existing[d.path] != Triple(d.modified,d.size,d.name)) {
                     val v=ContentValues().apply { put("uri",d.path);put("name",d.name);put("modified",d.modified);put("size",d.size);put("folder",File(d.path).parent ?: "") }
                     db.insertWithOnConflict("documents",null,v,SQLiteDatabase.CONFLICT_REPLACE)
                 }
