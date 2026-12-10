@@ -21,6 +21,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.launch
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -125,7 +128,11 @@ private fun QuickPdfApp() {
     var showHidden by remember { mutableStateOf(false) }
     var folderSort by remember { mutableStateOf(SortMode.NAME) }
     var pdfSort by remember { mutableStateOf(SortMode.NAME) }
-    var descending by remember { mutableStateOf(false) }
+    var folderDescending by remember { mutableStateOf(false) }
+    var pdfDescending by remember { mutableStateOf(false) }
+    var directories by remember { mutableStateOf(emptyList<String>()) }
+    var operationRunning by remember { mutableStateOf(false) }
+    val scope= rememberCoroutineScope()
     var dialog by remember { mutableStateOf(DialogMode.NONE) }
     var target by remember { mutableStateOf<PdfDocument?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -180,8 +187,8 @@ private fun QuickPdfApp() {
         else { docs= emptyList(); status="Allow storage access so QuickPDF can find your PDFs automatically." }
     }
 
-    val folders=remember(docs,showHidden,folderSort,descending) {
-        val list=docs.filter { showHidden || !File(it.path).parentFile?.name.orEmpty().startsWith(".") }
+    val folders=remember(docs,showHidden,folderSort,folderDescending) {
+        val list=docs.filter { showHidden || it.path.split(File.separatorChar).none { segment -> segment.startsWith(".") } }
             .groupBy{File(it.path).parent ?: ""}
             .map{(p,files)->PdfFolder(p,File(p).name.ifBlank{"Internal storage"},files)}
         val sorted=when(folderSort){
@@ -189,17 +196,17 @@ private fun QuickPdfApp() {
             SortMode.RECENT->list.sortedBy{it.documents.maxOfOrNull{d->d.modified} ?: 0L}
             else->list.sortedWith(compareBy<PdfFolder> { it.name.lowercase() }.thenBy { it.path })
         }
-        if(descending)sorted.reversed() else sorted
+        if(folderDescending)sorted.reversed() else sorted
     }
     val folder=folders.firstOrNull{it.path==selectedFolder}
-    val visibleDocs=remember(folder,pdfSort,descending) {
+    val visibleDocs=remember(folder,pdfSort,pdfDescending) {
         val list=folder?.documents.orEmpty()
         val sorted=when(pdfSort){
             SortMode.DATE->list.sortedBy{it.modified}
             SortMode.SIZE->list.sortedBy{it.size}
             else->list.sortedWith(compareBy<PdfDocument> { it.name.lowercase() })
         }
-        if(descending)sorted.reversed() else sorted
+        if(pdfDescending)sorted.reversed() else sorted
     }
     val selectedDocs=docs.filter{it.path in selected}
     fun startRename(d:PdfDocument){target=d;renameText=d.name;dialog=DialogMode.RENAME}
@@ -281,6 +288,7 @@ private fun QuickPdfApp() {
                         DropdownMenuItem(text={Text("Move to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="move"})
                         DropdownMenuItem(text={Text("Copy to")},onClick={menu=false;dialog=DialogMode.DESTINATION;destination=null;message="copy"})
                         DropdownMenuItem(text={Text("Rename")},onClick={menu=false;if(selectedDocs.size==1)startRename(selectedDocs.first()) else message="Rename one PDF at a time."})
+                        DropdownMenuItem(text={Text("Details")},onClick={menu=false;if(selectedDocs.size==1){target=selectedDocs.first();dialog=DialogMode.DETAILS}else message="Select one PDF to view details."})
                         DropdownMenuItem(text={Text("Delete")},onClick={menu=false;dialog=DialogMode.DELETE})
                     }}
                 } else {
@@ -320,7 +328,8 @@ private fun QuickPdfApp() {
     if(sortMenu) AlertDialog(onDismissRequest={sortMenu=false},title={Text("Sort by")},text={Column{
         val options=if(folder==null)listOf("Name" to SortMode.NAME,"PDF count" to SortMode.COUNT,"Most recently modified" to SortMode.RECENT) else listOf("Name" to SortMode.NAME,"Date modified" to SortMode.DATE,"File size" to SortMode.SIZE)
         options.forEach{(label,mode)->TextButton(onClick={if(folder==null)folderSort=mode else pdfSort=mode;sortMenu=false}){Text(label)}}
-        TextButton(onClick={descending=!descending}){Text(if(descending)"Descending ↓" else "Ascending ↑")}
+        val isDescending=if(folder==null)folderDescending else pdfDescending
+        TextButton(onClick={if(folder==null)folderDescending=!folderDescending else pdfDescending=!pdfDescending}){Text(if(isDescending)"Descending ↓" else "Ascending ↑")}
     }},confirmButton={TextButton(onClick={sortMenu=false}){Text("Close")}})
     when(dialog){
         DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(enabled=renameText.isNotBlank(),onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
@@ -410,7 +419,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
                             verticalArrangement=Arrangement.spacedBy(10.dp)
                         ) {
                             items(pageCount,key={ "${document.path}:$it" }) { page ->
-                                PdfPageView(document.path,page,onLongPress={showDetails=true})
+                                PdfPageView(document.path,page,onLongPress={showDetails=true},onDoubleTap={zoom=if(zoom>1.01f)1f else 2f;pan=Offset.Zero})
                             }
                         }
                     } else {
@@ -427,7 +436,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
                     }
                 }
                 Row(Modifier.fillMaxWidth().height(42.dp).background(MaterialTheme.colorScheme.surfaceVariant),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                    Text("Pinch to zoom • Double-tap not required • Swipe left/right for next PDF",style=MaterialTheme.typography.labelSmall)
+                    Text("Pinch or double-tap to zoom • Swipe left/right for next PDF",style=MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -454,7 +463,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
 }
 
 @Composable
-private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit) {
+private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit,onDoubleTap:()->Unit) {
     var bitmap by remember(path,pageIndex) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(path,pageIndex) { mutableStateOf(false) }
     LaunchedEffect(path,pageIndex) {
@@ -462,7 +471,7 @@ private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit) {
         bitmap=result
         failed=result==null
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White).pointerInput(path,pageIndex) { detectTapGestures(onLongPress={onLongPress()}) },contentAlignment=Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White).pointerInput(path,pageIndex) { detectTapGestures(onLongPress={onLongPress()},onDoubleTap={onDoubleTap()}) },contentAlignment=Alignment.Center) {
         when {
             bitmap!=null -> Image(bitmap!!.asImageBitmap(),contentDescription="PDF page ${pageIndex+1}",modifier=Modifier.fillMaxWidth().aspectRatio(bitmap!!.width.toFloat()/bitmap!!.height.toFloat()),contentScale=ContentScale.Fit)
             failed -> Text("This page could not be rendered.",modifier=Modifier.padding(24.dp),color=ComposeColor.DarkGray)
