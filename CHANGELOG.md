@@ -1,5 +1,8 @@
 # QuickPDF changelog
 
+## 0.5.1 — 2026-12-10
+- Added long-press on a PDF page in the viewer to reveal file details: name, size, last-modified date and full path.
+
 ## 0.5.0 — 2026-12-10
 - Added an in-app PDF viewer; PDFs open inside QuickPDF instead of the default external viewer.
 - Added vertical page scrolling, pinch-to-zoom, panning while zoomed, and left/right navigation between PDFs in the current folder.

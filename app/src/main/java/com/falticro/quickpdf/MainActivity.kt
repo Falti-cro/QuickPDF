@@ -26,6 +26,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -276,7 +277,7 @@ private fun QuickPdfApp() {
         DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DESTINATION->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{folders.forEach{f->TextButton(onClick={destination=f.path}){Text((if(destination==f.path)"✓ " else "")+f.name)}}}},confirmButton={TextButton(enabled=destination!=null,onClick={performFileAction(message,selectedDocs,destination)}){Text("Continue")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
-        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
+        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.1");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
     }
     if(message.isNotBlank() && dialog==DialogMode.NONE) {
@@ -295,6 +296,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
     var currentPage by remember(document.path) { mutableIntStateOf(0) }
     var zoom by remember(document.path) { mutableFloatStateOf(1f) }
     var pan by remember(document.path) { mutableStateOf(Offset.Zero) }
+    var showDetails by remember(document.path) { mutableStateOf(false) }
     val listState=rememberLazyListState()
 
     LaunchedEffect(document.path) {
@@ -354,7 +356,7 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
                             verticalArrangement=Arrangement.spacedBy(10.dp)
                         ) {
                             items(pageCount,key={ "${document.path}:$it" }) { page ->
-                                PdfPageView(document.path,page)
+                                PdfPageView(document.path,page,onLongPress={showDetails=true})
                             }
                         }
                     } else {
@@ -376,10 +378,29 @@ private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismi
             }
         }
     }
+    if(showDetails) {
+        val sizeText=when {
+            document.size >= 1024L*1024L -> String.format(java.util.Locale.getDefault(),"%.2f MB",document.size/(1024f*1024f))
+            else -> String.format(java.util.Locale.getDefault(),"%.1f KB",document.size/1024f)
+        }
+        val modifiedText=java.text.DateFormat.getDateTimeInstance().format(java.util.Date(document.modified))
+        AlertDialog(
+            onDismissRequest={showDetails=false},
+            title={Text("PDF details")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(document.name,fontWeight=FontWeight.SemiBold)
+                Text("Size: $sizeText")
+                Text("Last modified: $modifiedText")
+                Text("Location",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                Text(document.path,style=MaterialTheme.typography.bodySmall)
+            }},
+            confirmButton={TextButton(onClick={showDetails=false}){Text("Close")}}
+        )
+    }
 }
 
 @Composable
-private fun PdfPageView(path:String,pageIndex:Int) {
+private fun PdfPageView(path:String,pageIndex:Int,onLongPress:()->Unit) {
     var bitmap by remember(path,pageIndex) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(path,pageIndex) { mutableStateOf(false) }
     LaunchedEffect(path,pageIndex) {
@@ -387,7 +408,7 @@ private fun PdfPageView(path:String,pageIndex:Int) {
         bitmap=result
         failed=result==null
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White),contentAlignment=Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White).pointerInput(path,pageIndex) { detectTapGestures(onLongPress={onLongPress()}) },contentAlignment=Alignment.Center) {
         when {
             bitmap!=null -> Image(bitmap!!.asImageBitmap(),contentDescription="PDF page ${pageIndex+1}",modifier=Modifier.fillMaxWidth().aspectRatio(bitmap!!.width.toFloat()/bitmap!!.height.toFloat()),contentScale=ContentScale.Fit)
             failed -> Text("This page could not be rendered.",modifier=Modifier.padding(24.dp),color=ComposeColor.DarkGray)
