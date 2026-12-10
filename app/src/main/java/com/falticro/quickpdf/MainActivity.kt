@@ -165,7 +165,7 @@ private fun QuickPdfApp() {
                 var complete=true
                 fun validPdf(f:File):Boolean {
                     if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
-                    return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){false}
+                    return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){complete=false;false}
                 }
                 fun walk(dir:File) {
                     val canonical=try{dir.canonicalPath}catch(_:Exception){complete=false;return}
