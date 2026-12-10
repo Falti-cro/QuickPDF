@@ -157,14 +157,16 @@ private fun QuickPdfApp() {
             context.getExternalFilesDirs(null).filterNotNull().forEach { f ->
                 var root=f; repeat(4){root=root.parentFile ?: root}; if(root.exists() && root.isDirectory) roots+=root
             }
-            val out=mutableListOf<PdfDocument>(); val visited=hashSetOf<String>()
+            val out=mutableListOf<PdfDocument>(); val visited=hashSetOf<String>(); val dirs=linkedSetOf<String>(); var complete=true
             fun validPdf(f:File):Boolean {
                 if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
                 return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){false}
             }
             fun walk(dir:File) {
-                val canonical=try{dir.canonicalPath}catch(_:Exception){return}; if(!visited.add(canonical))return
-                val children=try{dir.listFiles()}catch(_:Exception){null} ?: return
+                val canonical=try{dir.canonicalPath}catch(_:Exception){complete=false;return}; if(!visited.add(canonical))return
+                dirs+=canonical
+                val children=try{dir.listFiles()}catch(_:Exception){null}
+                if(children==null){complete=false;return}
                 children.forEach { f ->
                     if(f.isDirectory) {
                         if(dir.name.equals("Android",true) && (f.name.equals("data",true)||f.name.equals("obb",true))) return@forEach
@@ -174,9 +176,14 @@ private fun QuickPdfApp() {
             }
             roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
             val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
-            index.sync(sorted); sorted
+            val visible=if(complete){index.sync(sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
+            Triple(visible,dirs.sorted(),complete)
         }
-        docs=found; status=if(found.isEmpty()) "No PDF files found." else "${found.size} PDFs"; scanning=false
+        docs=found.first
+        directories=found.second
+        status=if(found.first.isEmpty()) "No PDF files found." else "${found.first.size} PDFs"
+        if(!found.third) status += " • Some locations could not be scanned"
+        scanning=false
     }
 
     val settingsLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){refresh++}
@@ -184,7 +191,22 @@ private fun QuickPdfApp() {
     LaunchedEffect(refresh) {
         access=hasStorageAccess(context)
         if(access) { docs=withContext(Dispatchers.IO){index.all()}; status=if(docs.isEmpty())"Looking for PDF files…" else "${docs.size} PDFs"; scan() }
-        else { docs= emptyList(); status="Allow storage access so QuickPDF can find your PDFs automatically." }
+        else { docs= emptyList(); directories=emptyList(); status="Allow storage access so QuickPDF can find your PDFs automatically." }
+    }
+    val activity=context as? ComponentActivity
+    DisposableEffect(activity) {
+        var firstResume=true
+        val observer=LifecycleEventObserver { _,event ->
+            if(event==Lifecycle.Event.ON_RESUME) {
+                if(firstResume) firstResume=false else refresh++
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    LaunchedEffect(docs) { selected=selected.intersect(docs.map{it.path}.toSet()) }
+    LaunchedEffect(docs,selectedFolder) {
+        if(selectedFolder!=null && docs.none{File(it.path).parent==selectedFolder}) selectedFolder=null
     }
 
     val folders=remember(docs,showHidden,folderSort,folderDescending) {
@@ -334,7 +356,7 @@ private fun QuickPdfApp() {
     when(dialog){
         DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(enabled=renameText.isNotBlank(),onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DESTINATION->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{folders.forEach{f->TextButton(onClick={destination=f.path}){Text((if(destination==f.path)"✓ " else "")+f.name)}}}},confirmButton={TextButton(enabled=destination!=null,onClick={performFileAction(message,selectedDocs,destination)}){Text("Continue")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{directories.forEach{path->TextButton(onClick={destination=path}){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
         DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.3");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
