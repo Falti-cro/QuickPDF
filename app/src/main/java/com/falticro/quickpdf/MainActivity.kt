@@ -20,6 +20,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -131,6 +132,16 @@ private fun QuickPdfApp() {
     var destination by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf("") }
     var viewerStartIndex by remember { mutableIntStateOf(-1) }
+
+    BackHandler(enabled=dialog!=DialogMode.NONE || sortMenu || menu || selected.isNotEmpty() || selectedFolder!=null) {
+        when {
+            dialog!=DialogMode.NONE -> dialog=DialogMode.NONE
+            sortMenu -> sortMenu=false
+            menu -> menu=false
+            selected.isNotEmpty() -> selected= emptySet()
+            selectedFolder!=null -> selectedFolder=null
+        }
+    }
 
     suspend fun scan() {
         scanning=true
