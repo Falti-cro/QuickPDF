@@ -240,62 +240,78 @@ private fun QuickPdfApp() {
         }catch(_:Exception){message="Unable to share the selected PDFs."}
     }
     fun performFileAction(action:String, items:List<PdfDocument>, dest:String?=null) {
-        val failed=mutableListOf<String>()
-        val failedPaths=mutableSetOf<String>()
-        var completed=0
-        items.forEach { d ->
-            val src=File(d.path)
-            val ok=try {
-                when(action) {
-                    "delete" -> src.isFile && src.delete() && !src.exists()
-                    "rename" -> {
-                        val newName=renameText.trim()
-                        val safeName=if(newName.endsWith(".pdf",true)) newName else "$newName.pdf"
-                        val to=File(src.parentFile,safeName)
-                        if(!safeName.isNotBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
-                        else if(to.canonicalFile==src.canonicalFile) true
-                        else if(to.exists()) false
-                        else try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
-                    }
-                    "copy" -> {
-                        val dir=dest?.let(::File)
-                        val to=dir?.let{File(it,src.name)}
-                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
-                        else {
-                            src.copyTo(to,overwrite=false)
-                            to.isFile && to.length()==src.length()
-                        }
-                    }
-                    "move" -> {
-                        val dir=dest?.let(::File)
-                        val to=dir?.let{File(it,src.name)}
-                        if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
-                        else {
-                            val moved=try {
-                                java.nio.file.Files.move(src.toPath(),to.toPath())
-                                true
-                            } catch(_:Exception) {
-                                try {
-                                    src.copyTo(to,overwrite=false)
-                                    if(to.isFile && to.length()==src.length()) {
-                                        if(src.delete()) true else { to.delete(); false }
-                                    } else { to.delete(); false }
-                                } catch(_:Exception) { to.delete(); false }
+        if(operationRunning || items.isEmpty()) return
+        operationRunning=true
+        val renameValue=renameText.trim()
+        scope.launch {
+            val outcome=withContext(Dispatchers.IO) {
+                val failed=mutableListOf<String>()
+                val failedPaths=mutableSetOf<String>()
+                var completed=0
+                items.forEach { d ->
+                    val src=File(d.path)
+                    val ok=try {
+                        when(action) {
+                            "delete" -> src.isFile && src.delete() && !src.exists()
+                            "rename" -> {
+                                val safeName=if(renameValue.endsWith(".pdf",true)) renameValue else "$renameValue.pdf"
+                                val to=File(src.parentFile,safeName)
+                                if(safeName.isBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
+                                else if(to.canonicalFile==src.canonicalFile) false
+                                else if(to.exists()) false
+                                else { java.nio.file.Files.move(src.toPath(),to.toPath()); to.isFile && !src.exists() }
                             }
-                            moved && !src.exists() && to.isFile
+                            "copy" -> {
+                                val dir=dest?.let(::File)
+                                val to=dir?.let{File(it,src.name)}
+                                if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                                else {
+                                    val temp=File(dir,".${src.name}.${System.nanoTime()}.quickpdf-tmp")
+                                    try {
+                                        src.copyTo(temp,overwrite=false)
+                                        val valid=temp.isFile && temp.length()==src.length()
+                                        val committed=valid && temp.renameTo(to)
+                                        if(!committed) temp.delete()
+                                        committed && to.isFile && to.length()==src.length()
+                                    } catch(_:Exception) { temp.delete(); false }
+                                }
+                            }
+                            "move" -> {
+                                val dir=dest?.let(::File)
+                                val to=dir?.let{File(it,src.name)}
+                                if(!src.isFile || dir?.isDirectory!=true || to==null || to.exists() || to.canonicalFile==src.canonicalFile) false
+                                else {
+                                    val direct=try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
+                                    if(direct) !src.exists() && to.isFile
+                                    else {
+                                        val temp=File(dir,".${src.name}.${System.nanoTime()}.quickpdf-tmp")
+                                        try {
+                                            src.copyTo(temp,overwrite=false)
+                                            val valid=temp.isFile && temp.length()==src.length()
+                                            val committed=valid && temp.renameTo(to)
+                                            if(!committed) temp.delete()
+                                            if(committed && to.isFile && to.length()==src.length()) {
+                                                if(src.delete()) true else { to.delete(); false }
+                                            } else { to.delete(); false }
+                                        } catch(_:Exception) { temp.delete(); to.delete(); false }
+                                    }
+                                }
+                            }
+                            else -> false
                         }
-                    }
-                    else -> false
+                    } catch(_:Exception) { false }
+                    if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
                 }
-            } catch(_:Exception) { false }
-            if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
+                Triple(completed,failed,failedPaths)
+            }
+            selected=if(action=="copy") selected else outcome.third
+            dialog=DialogMode.NONE
+            val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
+            message=if(outcome.second.isEmpty()) "${outcome.first} PDF(s) $actionName successfully."
+                else "${outcome.first} PDF(s) $actionName. Failed: "+outcome.second.joinToString(", ")
+            operationRunning=false
+            refresh++
         }
-        selected=if(action=="copy") selected else failedPaths
-        dialog=DialogMode.NONE
-        val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
-        message=if(failed.isEmpty()) "$completed PDF(s) $actionName successfully."
-            else "$completed PDF(s) $actionName. Failed: "+failed.joinToString(", ")
-        refresh++
     }
 
     Scaffold(topBar={
