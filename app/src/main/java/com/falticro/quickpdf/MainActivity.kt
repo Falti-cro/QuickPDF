@@ -61,7 +61,7 @@ data class PdfFolder(
     val documents: List<PdfDocument>
 )
 
-class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db", null, 2) {
+class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db", null, 1) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE documents (uri TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, folder TEXT NOT NULL)")
     }
@@ -341,16 +341,12 @@ private fun FolderTile(folder: PdfFolder, onClick: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${folder.documents.size} PDFs", color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelMedium)
-            val parentName = File(folder.path).parentFile?.name
-            if (foldersHaveDuplicateName(folder.name, parentName)) {
-                Text(folder.path, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            Text(folder.path, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-private fun foldersHaveDuplicateName(name: String, parentName: String?): Boolean = false
 
 @Composable
 private fun PdfTile(document: PdfDocument, onClick: () -> Unit) {
