@@ -99,6 +99,21 @@ class PdfIndex(context: Context) : SQLiteOpenHelper(context, "quickpdf-index.db"
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
+    fun applyFileChanges(removedPaths: Set<String>, addedOrUpdated: List<PdfDocument>) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            removedPaths.forEach { db.delete("documents","uri=?",arrayOf(it)) }
+            addedOrUpdated.forEach { d ->
+                val values=ContentValues().apply {
+                    put("uri",d.path); put("name",d.name); put("modified",d.modified)
+                    put("size",d.size); put("folder",File(d.path).parent ?: "")
+                }
+                db.insertWithOnConflict("documents",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -257,6 +272,8 @@ private fun QuickPdfApp() {
             val outcome=withContext(Dispatchers.IO) {
                 val failed=mutableListOf<String>()
                 val failedPaths=mutableSetOf<String>()
+                val removedPaths=mutableSetOf<String>()
+                val addedOrUpdated=mutableListOf<PdfDocument>()
                 var completed=0
                 items.forEach { d ->
                     val src=File(d.path)
@@ -310,8 +327,23 @@ private fun QuickPdfApp() {
                             else -> false
                         }
                     } catch(_:Exception) { false }
-                    if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
+                    if(ok) {
+                        completed++
+                        when(action) {
+                            "delete", "move", "rename" -> removedPaths += d.path
+                        }
+                        val resultingFile = when(action) {
+                            "copy" -> dest?.let { File(it,src.name) }
+                            "move" -> dest?.let { File(it,src.name) }
+                            "rename" -> File(src.parentFile, if(renameValue.endsWith(".pdf",true)) renameValue else "$renameValue.pdf")
+                            else -> null
+                        }
+                        resultingFile?.takeIf { it.isFile }?.let {
+                            addedOrUpdated += PdfDocument(it.absolutePath,it.name,it.lastModified(),it.length())
+                        }
+                    } else { failed+=d.name; failedPaths+=d.path }
                 }
+                index.applyFileChanges(removedPaths,addedOrUpdated)
                 Triple(completed,failed,failedPaths)
             }
             selected=if(action=="copy") selected else outcome.third
