@@ -276,6 +276,7 @@ private fun openPdf(context:Context,d:PdfDocument) {
     catch(_:Exception){android.widget.Toast.makeText(context,"Couldn't open this PDF. Check that a PDF viewer is installed.",android.widget.Toast.LENGTH_LONG).show()}
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderTile(folder:PdfFolder,onClick:()->Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(.92f).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.surfaceVariant).combinedClickable(onClick=onClick)) {
