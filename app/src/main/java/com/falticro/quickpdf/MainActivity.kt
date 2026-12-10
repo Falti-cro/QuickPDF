@@ -212,6 +212,7 @@ private fun QuickPdfApp() {
     }
     fun performFileAction(action:String, items:List<PdfDocument>, dest:String?=null) {
         val failed=mutableListOf<String>()
+        val failedPaths=mutableSetOf<String>()
         var completed=0
         items.forEach { d ->
             val src=File(d.path)
@@ -222,8 +223,10 @@ private fun QuickPdfApp() {
                         val newName=renameText.trim()
                         val safeName=if(newName.endsWith(".pdf",true)) newName else "$newName.pdf"
                         val to=File(src.parentFile,safeName)
-                        safeName.isNotBlank() && src.isFile && src.parentFile?.isDirectory==true &&
-                            (to.canonicalFile==src.canonicalFile || (!to.exists() && java.nio.file.Files.move(src.toPath(),to.toPath())==null))
+                        if(!safeName.isNotBlank() || !src.isFile || src.parentFile?.isDirectory!=true) false
+                        else if(to.canonicalFile==src.canonicalFile) true
+                        else if(to.exists()) false
+                        else try { java.nio.file.Files.move(src.toPath(),to.toPath()); true } catch(_:Exception) { false }
                     }
                     "copy" -> {
                         val dir=dest?.let(::File)
@@ -256,9 +259,9 @@ private fun QuickPdfApp() {
                     else -> false
                 }
             } catch(_:Exception) { false }
-            if(ok) completed++ else failed+=d.name
+            if(ok) completed++ else { failed+=d.name; failedPaths+=d.path }
         }
-        selected=if(action=="copy") selected else failed.map{failedName->items.firstOrNull{it.name==failedName}?.path}.filterNotNull().toSet()
+        selected=if(action=="copy") selected else failedPaths
         dialog=DialogMode.NONE
         val actionName=when(action){"delete"->"deleted";"move"->"moved";"copy"->"copied";"rename"->"renamed";else->"processed"}
         message=if(failed.isEmpty()) "$completed PDF(s) $actionName successfully."
