@@ -1,8 +1,5 @@
 name: Android APK
 
-permissions:
-  contents: write
-
 on:
   push:
     branches: [ main ]
@@ -25,21 +22,10 @@ jobs:
           gradle-version: '8.9'
       - name: Build debug APK
         run: gradle assembleDebug
-      - name: Prepare versioned APK
-        id: version
-        shell: bash
-        run: |
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          APK="QuickPDF-v${VERSION}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
-          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "apk=$APK" >> "$GITHUB_OUTPUT"
-      - name: Publish direct APK download
-        uses: softprops/action-gh-release@v2
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v${{ steps.version.outputs.value }}
-          name: QuickPDF v${{ steps.version.outputs.value }}
-          target_commitish: ${{ github.sha }}
-          files: ${{ steps.version.outputs.apk }}
-          overwrite_files: true
-          make_latest: true
+          name: QuickPDF-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

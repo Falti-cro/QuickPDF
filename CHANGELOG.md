@@ -1,5 +1,9 @@
 # QuickPDF changelog
 
+## 0.5.2 — 2026-12-10
+- Restored APK delivery as a `QuickPDF-debug` artifact on the GitHub Actions run (14-day retention).
+- Added view-aware Back navigation: close overlays and dialogs first, deselect PDFs in selection mode, return from a folder to the folder overview, and exit only from the main folder overview.
+
 ## 0.5.1 — 2026-12-10
 - Added long-press on a PDF page in the viewer to reveal file details: name, size, last-modified date and full path.
 
