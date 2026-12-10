@@ -205,7 +205,7 @@ private fun QuickPdfApp() {
     }
     val activity=context as? ComponentActivity
     DisposableEffect(activity) {
-        var firstResume=true
+        var firstResume=activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)!=true
         val observer=LifecycleEventObserver { _,event ->
             if(event==Lifecycle.Event.ON_RESUME) {
                 if(firstResume) firstResume=false else refresh++
