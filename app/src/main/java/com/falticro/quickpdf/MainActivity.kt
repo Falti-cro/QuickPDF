@@ -152,38 +152,47 @@ private fun QuickPdfApp() {
 
     suspend fun scan() {
         scanning=true
-        val found=withContext(Dispatchers.IO) {
-            val roots=linkedSetOf<File>(); roots += Environment.getExternalStorageDirectory()
-            context.getExternalFilesDirs(null).filterNotNull().forEach { f ->
-                var root=f; repeat(4){root=root.parentFile ?: root}; if(root.exists() && root.isDirectory) roots+=root
-            }
-            val out=mutableListOf<PdfDocument>(); val visited=hashSetOf<String>(); val dirs=linkedSetOf<String>(); var complete=true
-            fun validPdf(f:File):Boolean {
-                if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
-                return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){false}
-            }
-            fun walk(dir:File) {
-                val canonical=try{dir.canonicalPath}catch(_:Exception){complete=false;return}; if(!visited.add(canonical))return
-                dirs+=canonical
-                val children=try{dir.listFiles()}catch(_:Exception){null}
-                if(children==null){complete=false;return}
-                children.forEach { f ->
-                    if(f.isDirectory) {
-                        if(dir.name.equals("Android",true) && (f.name.equals("data",true)||f.name.equals("obb",true))) return@forEach
-                        walk(f)
-                    } else if(validPdf(f)) out+=PdfDocument(f.absolutePath,f.name,f.lastModified(),f.length())
+        try {
+            val found=withContext(Dispatchers.IO) {
+                val roots=linkedSetOf<File>(); roots += Environment.getExternalStorageDirectory()
+                context.getExternalFilesDirs(null).filterNotNull().forEach { f ->
+                    var root=f; repeat(4){root=root.parentFile ?: root}; if(root.exists() && root.isDirectory) roots+=root
                 }
+                val out=mutableListOf<PdfDocument>()
+                val dirs=linkedSetOf<String>()
+                val visited=hashSetOf<String>()
+                var complete=true
+                fun validPdf(f:File):Boolean {
+                    if(!f.isFile || !f.name.endsWith(".pdf",true)) return false
+                    return try { RandomAccessFile(f,"r").use { r -> val b=ByteArray(minOf(1024L,r.length()).toInt()); val n=r.read(b); n>0 && String(b,0,n,Charsets.ISO_8859_1).contains("%PDF-") } } catch(_:Exception){false}
+                }
+                fun walk(dir:File) {
+                    val canonical=try{dir.canonicalPath}catch(_:Exception){complete=false;return}
+                    if(!visited.add(canonical))return
+                    dirs+=canonical
+                    val children=try{dir.listFiles()}catch(_:Exception){null}
+                    if(children==null){complete=false;return}
+                    children.forEach { f ->
+                        if(f.isDirectory) {
+                            if(dir.name.equals("Android",true) && (f.name.equals("data",true)||f.name.equals("obb",true))) return@forEach
+                            walk(f)
+                        } else if(validPdf(f)) out+=PdfDocument(f.absolutePath,f.name,f.lastModified(),f.length())
+                    }
+                }
+                roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
+                val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
+                val visible=if(complete){index.sync(sorted);ThumbnailStore.prune(context,sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
+                Triple(visible,dirs.sorted(),complete)
             }
-            roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
-            val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
-            val visible=if(complete){index.sync(sorted);ThumbnailStore.prune(context,sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
-            Triple(visible,dirs.sorted(),complete)
+            docs=found.first
+            directories=found.second
+            status=if(found.first.isEmpty()) "No PDF files found." else "${found.first.size} PDFs"
+            if(!found.third) status += " • Some locations could not be scanned"
+        } catch(e:Exception) {
+            status="Scan failed: ${e.message ?: "storage error"}"
+        } finally {
+            scanning=false
         }
-        docs=found.first
-        directories=found.second
-        status=if(found.first.isEmpty()) "No PDF files found." else "${found.first.size} PDFs"
-        if(!found.third) status += " • Some locations could not be scanned"
-        scanning=false
     }
 
     val settingsLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){refresh++}
@@ -372,7 +381,7 @@ private fun QuickPdfApp() {
     when(dialog){
         DialogMode.RENAME->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true,enabled=!operationRunning)},confirmButton={TextButton(enabled=renameText.isNotBlank()&&!operationRunning,onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text(if(operationRunning)"Working…" else "Rename")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DELETE->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(enabled=!operationRunning,onClick={performFileAction("delete",selectedDocs)}){Text(if(operationRunning)"Working…" else "Delete")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{directories.forEach{path->TextButton(onClick={destination=path},enabled=!operationRunning){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={LazyColumn(modifier=Modifier.heightIn(max=420.dp)){items(directories){path->TextButton(onClick={destination=path},enabled=!operationRunning){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
         DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.6.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
