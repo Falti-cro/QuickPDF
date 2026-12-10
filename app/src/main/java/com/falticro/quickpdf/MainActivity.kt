@@ -286,6 +286,7 @@ private fun QuickPdfApp() {
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismiss:()->Unit) {
     var documentIndex by remember(documents,initialIndex) { mutableIntStateOf(initialIndex.coerceIn(0,(documents.size-1).coerceAtLeast(0))) }

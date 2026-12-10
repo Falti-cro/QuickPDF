@@ -1,5 +1,10 @@
 # QuickPDF changelog
 
+## 0.5.0 — 2026-12-10
+- Added an in-app PDF viewer; PDFs open inside QuickPDF instead of the default external viewer.
+- Added vertical page scrolling, pinch-to-zoom, panning while zoomed, and left/right navigation between PDFs in the current folder.
+
+
 ## 0.4.0 — 2026-12-10
 - Reworked the folder overview around the supplied QuickPic reference: two-column folder mosaic with a first-page PDF preview, folder name and PDF count.
 - Added a three-column PDF grid with portrait first-page previews.
