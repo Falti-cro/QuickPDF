@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -222,7 +223,7 @@ private fun PdfTile(document: PdfDocument, onClick: () -> Unit) {
         bitmap = withContext(Dispatchers.IO) { ThumbnailStore.loadOrCreate(context, document) }
     }
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(modifier = Modifier.fillMaxWidth().height(150.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+        Surface(modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f), color = MaterialTheme.colorScheme.surfaceVariant,
             shape = MaterialTheme.shapes.small, shadowElevation = 1.dp) {
             if (bitmap != null) Image(bitmap!!.asImageBitmap(), contentDescription = document.name, contentScale = ContentScale.Fit)
             else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -240,7 +241,7 @@ private object ThumbnailStore {
     private const val HEIGHT = 480
 
     fun loadOrCreate(context: Context, document: PdfDocument): Bitmap? {
-        val cacheDir = File(context.cacheDir, "pdf-thumbnails").apply { mkdirs() }
+        val cacheDir = File(context.filesDir, "pdf-thumbnails").apply { mkdirs() }
         val source = "${document.uri}|${document.modified}|${document.size}"
         val key = MessageDigest.getInstance("SHA-256").digest(source.toByteArray())
             .joinToString("") { "%02x".format(it) }
