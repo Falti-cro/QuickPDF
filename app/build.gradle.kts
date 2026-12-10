@@ -12,8 +12,24 @@ android {
         applicationId = "com.falticro.quickpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.6.0"
+    }
+
+    signingConfigs {
+        create("quickPdfStable") {
+            storeFile = file("quickpdf-release.p12")
+            storeType = "PKCS12"
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("quickPdfStable")
+        }
     }
 
     buildFeatures { compose = true }
