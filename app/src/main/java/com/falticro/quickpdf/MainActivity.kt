@@ -25,21 +25,32 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +129,7 @@ private fun QuickPdfApp() {
     var renameText by remember { mutableStateOf("") }
     var destination by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf("") }
+    var viewerStartIndex by remember { mutableIntStateOf(-1) }
 
     suspend fun scan() {
         scanning=true
@@ -241,7 +253,7 @@ private fun QuickPdfApp() {
                 else permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
             }){Text("Grant storage access")}}}
             else if(folder!=null) LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                items(visibleDocs,key={it.path}){d->PdfTile(d,d.path in selected,{if(selected.isNotEmpty())selected=if(d.path in selected)selected-d.path else selected+d.path else openPdf(context,d)},{if(d.path in selected)selected=selected-d.path else selected=selected+d.path})}
+                items(visibleDocs,key={it.path}){d->PdfTile(d,d.path in selected,{if(selected.isNotEmpty())selected=if(d.path in selected)selected-d.path else selected+d.path else viewerStartIndex=visibleDocs.indexOfFirst{it.path==d.path}},{if(d.path in selected)selected=selected-d.path else selected=selected+d.path})}
             }
             else if(folders.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(scanning)"Scanning PDFs…" else status)}
             else LazyVerticalGrid(columns=GridCells.Fixed(2),modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -249,6 +261,8 @@ private fun QuickPdfApp() {
             }
         }
     }
+
+    if(viewerStartIndex>=0) PdfViewerDialog(documents=visibleDocs,initialIndex=viewerStartIndex,onDismiss={viewerStartIndex=-1})
 
     if(sortMenu) AlertDialog(onDismissRequest={sortMenu=false},title={Text("Sort by")},text={Column{
         val options=if(folder==null)listOf("Name" to SortMode.NAME,"PDF count" to SortMode.COUNT,"Most recently modified" to SortMode.RECENT) else listOf("Name" to SortMode.NAME,"Date modified" to SortMode.DATE,"File size" to SortMode.SIZE)
@@ -262,7 +276,7 @@ private fun QuickPdfApp() {
         DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DESTINATION->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{folders.forEach{f->TextButton(onClick={destination=f.path}){Text((if(destination==f.path)"✓ " else "")+f.name)}}}},confirmButton={TextButton(enabled=destination!=null,onClick={performFileAction(message,selectedDocs,destination)}){Text("Continue")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
-        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.4.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
+        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
     }
     if(message.isNotBlank() && dialog==DialogMode.NONE) {
@@ -270,6 +284,141 @@ private fun QuickPdfApp() {
         SnackbarHost(hostState=remember{SnackbarHostState()}) { Snackbar { Text(message) } }
     }
 }
+
+
+@Composable
+private fun PdfViewerDialog(documents:List<PdfDocument>,initialIndex:Int,onDismiss:()->Unit) {
+    var documentIndex by remember(documents,initialIndex) { mutableIntStateOf(initialIndex.coerceIn(0,(documents.size-1).coerceAtLeast(0))) }
+    val document=documents.getOrNull(documentIndex) ?: return
+    var pageCount by remember(document.path) { mutableIntStateOf(0) }
+    var currentPage by remember(document.path) { mutableIntStateOf(0) }
+    var zoom by remember(document.path) { mutableFloatStateOf(1f) }
+    var pan by remember(document.path) { mutableStateOf(Offset.Zero) }
+    val listState=rememberLazyListState()
+
+    LaunchedEffect(document.path) {
+        pageCount=withContext(Dispatchers.IO) { readPdfPageCount(document.path) }
+        currentPage=0
+        zoom=1f
+        pan=Offset.Zero
+        listState.scrollToItem(0)
+    }
+    LaunchedEffect(listState,pageCount) {
+        snapshotFlow { listState.firstVisibleItemIndex }.collect { currentPage=it }
+    }
+    val transformState=rememberTransformableState { zoomChange, panChange, _ ->
+        val next=(zoom*zoomChange).coerceIn(1f,5f)
+        zoom=next
+        pan=if(next>1.01f) pan+panChange else Offset.Zero
+    }
+    var horizontalDrag by remember { mutableFloatStateOf(0f) }
+
+    Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(modifier=Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().height(56.dp).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    TextButton(onClick=onDismiss) { Text("Close") }
+                    Text(document.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+                    Text(if(pageCount>0) "${(currentPage+1).coerceAtMost(pageCount)}/$pageCount" else "PDF",style=MaterialTheme.typography.labelMedium)
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().background(ComposeColor(0xFF333333))
+                        .pointerInput(documentIndex,zoom,documents.size) {
+                            if(zoom<=1.01f) {
+                                detectHorizontalDragGestures(
+                                    onDragStart={horizontalDrag=0f},
+                                    onHorizontalDrag={change,amount->horizontalDrag+=amount;change.consume()},
+                                    onDragEnd={
+                                        if(horizontalDrag < -90f && documentIndex<documents.lastIndex) documentIndex++
+                                        else if(horizontalDrag > 90f && documentIndex>0) documentIndex--
+                                        horizontalDrag=0f
+                                    },
+                                    onDragCancel={horizontalDrag=0f}
+                                )
+                            }
+                        }
+                ) {
+                    if(pageCount>0) {
+                        LazyColumn(
+                            state=listState,
+                            modifier=Modifier.fillMaxSize()
+                                .transformable(state=transformState,canPan={zoom>1.01f})
+                                .graphicsLayer {
+                                    scaleX=zoom
+                                    scaleY=zoom
+                                    translationX=pan.x
+                                    translationY=pan.y
+                                },
+                            contentPadding=PaddingValues(vertical=10.dp),
+                            verticalArrangement=Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(pageCount,key={ "${document.path}:$it" }) { page ->
+                                PdfPageView(document.path,page)
+                            }
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                            if(pageCount==0) CircularProgressIndicator()
+                        }
+                    }
+                    if(documents.size>1) {
+                        Row(Modifier.align(Alignment.BottomCenter).padding(10.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha=.92f)).padding(horizontal=8.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically) {
+                            TextButton(onClick={if(documentIndex>0)documentIndex--},enabled=documentIndex>0) { Text("‹ Previous") }
+                            Text("${documentIndex+1} / ${documents.size}",style=MaterialTheme.typography.labelMedium)
+                            TextButton(onClick={if(documentIndex<documents.lastIndex)documentIndex++},enabled=documentIndex<documents.lastIndex) { Text("Next ›") }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().height(42.dp).background(MaterialTheme.colorScheme.surfaceVariant),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
+                    Text("Pinch to zoom • Double-tap not required • Swipe left/right for next PDF",style=MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfPageView(path:String,pageIndex:Int) {
+    var bitmap by remember(path,pageIndex) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(path,pageIndex) { mutableStateOf(false) }
+    LaunchedEffect(path,pageIndex) {
+        val result=withContext(Dispatchers.IO) { renderPdfPage(path,pageIndex) }
+        bitmap=result
+        failed=result==null
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal=8.dp).clip(RoundedCornerShape(2.dp)).background(ComposeColor.White),contentAlignment=Alignment.Center) {
+        when {
+            bitmap!=null -> Image(bitmap!!.asImageBitmap(),contentDescription="PDF page ${pageIndex+1}",modifier=Modifier.fillMaxWidth().aspectRatio(bitmap!!.width.toFloat()/bitmap!!.height.toFloat()),contentScale=ContentScale.Fit)
+            failed -> Text("This page could not be rendered.",modifier=Modifier.padding(24.dp),color=ComposeColor.DarkGray)
+            else -> Box(Modifier.height(220.dp),contentAlignment=Alignment.Center) { CircularProgressIndicator() }
+        }
+    }
+}
+
+private fun readPdfPageCount(path:String):Int = try {
+    ParcelFileDescriptor.open(File(path),ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        PdfRenderer(fd).use { it.pageCount }
+    }
+} catch(_:Exception) { 0 }
+
+private fun renderPdfPage(path:String,pageIndex:Int):Bitmap? = try {
+    ParcelFileDescriptor.open(File(path),ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        PdfRenderer(fd).use { renderer ->
+            if(pageIndex !in 0 until renderer.pageCount) return null
+            renderer.openPage(pageIndex).use { page ->
+                val maxWidth=1440f
+                val maxHeight=2200f
+                val scale=minOf(maxWidth/page.width.toFloat(),maxHeight/page.height.toFloat())
+                val width=(page.width*scale).toInt().coerceAtLeast(1)
+                val height=(page.height*scale).toInt().coerceAtLeast(1)
+                Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888).also { bitmap ->
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+            }
+        }
+    }
+} catch(_:Exception) { null }
 
 private fun openPdf(context:Context,d:PdfDocument) {
     try { val uri=FileProvider.getUriForFile(context,"${context.packageName}.fileprovider",File(d.path));context.startActivity(Intent(Intent.ACTION_VIEW).apply{setDataAndType(uri,"application/pdf");addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}) }
