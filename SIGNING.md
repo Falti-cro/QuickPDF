@@ -13,7 +13,7 @@ Configure these under **Settings → Secrets and variables → Actions** before 
 
 ## Certificate fingerprint
 
-SHA-256: `50:20:40:B2:BA:DF:4F:6F:80:71:40:ED:B9:52:FE:80:20:E1:8E:EC:3C:C5:9E:81:8B:C3:1B:02:57:4D:66:37`
+SHA-256: `A5:E8:C0:ED:0F:42:DD:BF:BB:5E:14:C3:4A:04:89:02:EB:0F:A1:2C:90:F7:BB:CD:4A:95:4F:83:81:B1:A0:C3`
 
 Keep at least two secure backups of the `.p12` keystore and its password. Anyone who obtains both can sign updates as QuickPDF. Never commit the keystore or passwords.
 
