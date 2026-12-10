@@ -163,7 +163,7 @@ private fun QuickPdfApp() {
         val sorted=when(folderSort){
             SortMode.COUNT->list.sortedBy{it.documents.size}
             SortMode.RECENT->list.sortedBy{it.documents.maxOfOrNull{d->d.modified} ?: 0L}
-            else->list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.name}.thenBy{it.path})
+            else->list.sortedWith(compareBy<PdfFolder> { it.name.lowercase() }.thenBy { it.path })
         }
         if(descending)sorted.reversed() else sorted
     }
@@ -173,7 +173,7 @@ private fun QuickPdfApp() {
         val sorted=when(pdfSort){
             SortMode.DATE->list.sortedBy{it.modified}
             SortMode.SIZE->list.sortedBy{it.size}
-            else->list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.name})
+            else->list.sortedWith(compareBy<PdfDocument> { it.name.lowercase() })
         }
         if(descending)sorted.reversed() else sorted
     }
