@@ -140,7 +140,7 @@ private fun QuickPdfApp() {
     var message by remember { mutableStateOf("") }
     var viewerStartIndex by remember { mutableIntStateOf(-1) }
 
-    BackHandler(enabled=dialog!=DialogMode.NONE || sortMenu || menu || selected.isNotEmpty() || selectedFolder!=null) {
+    BackHandler(enabled=!operationRunning && (dialog!=DialogMode.NONE || sortMenu || menu || selected.isNotEmpty() || selectedFolder!=null)) {
         when {
             dialog!=DialogMode.NONE -> dialog=DialogMode.NONE
             sortMenu -> sortMenu=false
@@ -176,7 +176,7 @@ private fun QuickPdfApp() {
             }
             roots.filter{it.exists()&&it.isDirectory}.forEach{walk(it)}
             val sorted=out.distinctBy{it.path}.sortedBy{it.name.lowercase()}
-            val visible=if(complete){index.sync(sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
+            val visible=if(complete){index.sync(sorted);ThumbnailStore.prune(context,sorted);sorted}else(index.all()+sorted).distinctBy{it.path}
             Triple(visible,dirs.sorted(),complete)
         }
         docs=found.first
@@ -370,11 +370,11 @@ private fun QuickPdfApp() {
         TextButton(onClick={if(folder==null)folderDescending=!folderDescending else pdfDescending=!pdfDescending}){Text(if(isDescending)"Descending ↓" else "Ascending ↑")}
     }},confirmButton={TextButton(onClick={sortMenu=false}){Text("Close")}})
     when(dialog){
-        DialogMode.RENAME->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true)},confirmButton={TextButton(enabled=renameText.isNotBlank(),onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text("Rename")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DELETE->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(onClick={performFileAction("delete",selectedDocs)}){Text("Delete")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
-        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{directories.forEach{path->TextButton(onClick={destination=path}){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.RENAME->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Rename PDF")},text={OutlinedTextField(renameText,{renameText=it},singleLine=true,enabled=!operationRunning)},confirmButton={TextButton(enabled=renameText.isNotBlank()&&!operationRunning,onClick={target?.let{performFileAction("rename",listOf(it))} ?: run{message="No PDF selected."}}){Text(if(operationRunning)"Working…" else "Rename")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DELETE->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text("Delete PDFs?")},text={Text("Delete ${selectedDocs.size} selected PDF(s)? This cannot be undone.")},confirmButton={TextButton(enabled=!operationRunning,onClick={performFileAction("delete",selectedDocs)}){Text(if(operationRunning)"Working…" else "Delete")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
+        DialogMode.DESTINATION->AlertDialog(onDismissRequest={if(!operationRunning)dialog=DialogMode.NONE},title={Text(if(message=="move")"Move to" else "Copy to")},text={Column{directories.forEach{path->TextButton(onClick={destination=path},enabled=!operationRunning){val label=File(path).name.ifBlank{"Internal storage"};Text((if(destination==path)"✓ " else "")+label)}}}},confirmButton={TextButton(enabled=destination!=null&&!operationRunning,onClick={performFileAction(message,selectedDocs,destination)}){Text(if(operationRunning)"Working…" else "Continue")}},dismissButton={TextButton(enabled=!operationRunning,onClick={dialog=DialogMode.NONE}){Text("Cancel")}})
         DialogMode.DETAILS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("Details")},text={Text(target?.let{"${it.name}\n${it.size/1024} KB\n${it.path}"} ?: "")},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}})
-        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.5.3");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
+        DialogMode.SETTINGS->AlertDialog(onDismissRequest={dialog=DialogMode.NONE},title={Text("QuickPDF settings")},text={Column{Text("Version 0.6.0");Text("PDF files are indexed locally on this device.");Text("Hidden folders are ${if(showHidden)"shown" else "hidden"}.")}},confirmButton={TextButton(onClick={dialog=DialogMode.NONE}){Text("Close")}},dismissButton={TextButton(onClick={dialog=DialogMode.NONE;refresh++}){Text("Rescan")}})
         DialogMode.NONE->Unit
     }
     if(message.isNotBlank() && dialog==DialogMode.NONE) {
@@ -588,10 +588,17 @@ private fun PdfThumbnail(document:PdfDocument?,modifier:Modifier=Modifier) {
 
 private object ThumbnailStore {
     private const val W=360; private const val H=480
+    fun prune(context:Context,documents:List<PdfDocument>) {
+        val dir=File(context.filesDir,"pdf-thumbnails")
+        if(!dir.isDirectory) return
+        val keep=documents.mapTo(hashSetOf()){key(it)+".jpg"}
+        dir.listFiles()?.forEach { if(it.isFile && it.name !in keep) it.delete() }
+    }
+    private fun key(d:PdfDocument):String =
+        MessageDigest.getInstance("SHA-256").digest("${d.path}|${d.modified}|${d.size}".toByteArray()).joinToString(""){"%02x".format(it)}
     fun loadOrCreate(context:Context,d:PdfDocument):Bitmap? {
         val dir=File(context.filesDir,"pdf-thumbnails").apply{mkdirs()}
-        val key=MessageDigest.getInstance("SHA-256").digest("${d.path}|${d.modified}|${d.size}".toByteArray()).joinToString(""){"%02x".format(it)}
-        val file=File(dir,"$key.jpg")
+        val file=File(dir,"${key(d)}.jpg")
         if(file.exists()) android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.let{return it}
         return try {
             ParcelFileDescriptor.open(File(d.path),ParcelFileDescriptor.MODE_READ_ONLY).use{fd->PdfRenderer(fd).use{renderer->
